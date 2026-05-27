@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>NetSniffer — Packet Analyzer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Exo+2:wght@300;400;600&display=swap');
+
+  :root {
+    --bg:        #050a0f;
+    --surface:   #0a1520;
+    --panel:     #0d1e2e;
+    --border:    #0f3a5a;
+    --glow:      #00d4ff;
+    --glow2:     #00ff88;
+    --danger:    #ff3860;
+    --warn:      #ffb938;
+    --text:      #c8e6f5;
+    --muted:     #4a7a99;
+
+    --tcp:  #00d4ff;
+    --udp:  #00ff88;
+    --icmp: #ffb938;
+    --arp:  #cc44ff;
+    --dns:  #ff8c42;
+    --http: #38ffd8;
+    --other:#4a7a99;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 13px;
+    overflow: hidden;
+  }
+
+  /* ── SCANLINE OVERLAY ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,212,255,.018) 2px, rgba(0,212,255,.018) 4px);
+    pointer-events: none; z-index: 9999;
+  }
+
+  /* ── GRID LAYOUT ── */
+  #app {
+    display: grid;
+    grid-template-rows: 56px 1fr;
+    grid-template-columns: 260px 1fr;
+    height: 100vh;
+    gap: 0;
+  }
+
+  /* ── HEADER ── */
+  header {
+    grid-column: 1 / -1;
+    background: linear-gradient(90deg, #020d18 0%, #0a1a2e 50%, #020d18 100%);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px;
+    position: relative; overflow: hidden;
+  }
+  header::after {
+    content: '';
+    position: absolute; bottom: 0; left: 0; right: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--glow), transparent);
+    animation: scanline 3s linear infinite;
+  }
+  @keyframes scanline {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+  .logo {
+    font-family: 'Orbitron', monospace;
+    font-size: 18px; font-weight: 900;
+    color: var(--glow);
+    text-shadow: 0 0 12px var(--glow), 0 0 24px rgba(0,212,255,.4);
+    letter-spacing: 3px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .logo-icon { font-size: 22px; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.4; } }
+
+  .header-status {
+    display: flex; align-items: center; gap: 16px;
+    font-family: 'Exo 2', sans-serif; font-size: 12px; color: var(--muted);
+  }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted); transition: background .3s;
+  }
+  .status-dot.active {
+    background: var(--glow2);
+    box-shadow: 0 0 8px var(--glow2);
+    animation: blink 1s infinite;
+  }
+  @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:.3;} }
+
+  .header-time {
+    font-family: 'Orbitron'; font-size: 13px; color: var(--glow);
+    letter-spacing: 2px;
+  }
+
+  /* ── SIDEBAR ── */
+  aside {
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    overflow-y: auto; overflow-x: hidden;
+    padding: 16px 12px;
+    display: flex; flex-direction: column; gap: 20px;
+  }
+  aside::-webkit-scrollbar { width: 4px; }
+  aside::-webkit-scrollbar-track { background: var(--bg); }
+  aside::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  .section-label {
+    font-family: 'Orbitron'; font-size: 9px; letter-spacing: 3px;
+    color: var(--muted); text-transform: uppercase;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 8px;
+  }
+
+  /* Controls */
+  .ctrl-group { display: flex; flex-direction: column; gap: 8px; }
+
+  label { font-size: 10px; color: var(--muted); letter-spacing: 1px; display: block; margin-bottom: 3px; }
+
+  input, select {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 10px;
+    font-family: 'Share Tech Mono'; font-size: 12px;
+    border-radius: 3px;
+    outline: none;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  input:focus, select:focus {
+    border-color: var(--glow);
+    box-shadow: 0 0 8px rgba(0,212,255,.2);
+  }
+  input::placeholder { color: var(--muted); }
+
+  .btn {
+    width: 100%;
+    padding: 9px 14px;
+    border: none; border-radius: 3px;
+    font-family: 'Orbitron'; font-size: 11px; font-weight: 700; letter-spacing: 2px;
+    cursor: pointer; transition: all .2s;
+    text-transform: uppercase;
+  }
+  .btn-start {
+    background: linear-gradient(135deg, #004d3a, #007a5c);
+    color: var(--glow2);
+    border: 1px solid var(--glow2);
+    box-shadow: 0 0 12px rgba(0,255,136,.15);
+  }
+  .btn-start:hover {
+    background: linear-gradient(135deg, #006b50, #00a57a);
+    box-shadow: 0 0 20px rgba(0,255,136,.3);
+  }
+  .btn-stop {
+    background: linear-gradient(135deg, #4d0012, #7a001e);
+    color: var(--danger);
+    border: 1px solid var(--danger);
+    box-shadow: 0 0 12px rgba(255,56,96,.15);
+  }
+  .btn-stop:hover { box-shadow: 0 0 20px rgba(255,56,96,.3); }
+  .btn-clear {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .btn-clear:hover { color: var(--text); border-color: var(--glow); }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* Stats cards */
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .stat-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .stat-val {
+    font-family: 'Orbitron'; font-size: 18px; font-weight: 700;
+    color: var(--glow); display: block;
+    text-shadow: 0 0 8px var(--glow);
+  }
+  .stat-lbl {
+    font-size: 9px; color: var(--muted); letter-spacing: 1px; text-transform: uppercase;
+    margin-top: 2px; display: block;
+  }
+
+  /* Protocol breakdown */
+  .proto-bars { display: flex; flex-direction: column; gap: 6px; }
+  .proto-row {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .proto-name {
+    font-size: 10px; letter-spacing: 1px;
+    width: 36px; text-align: right;
+    font-weight: 600;
+  }
+  .proto-bar-wrap {
+    flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden;
+  }
+  .proto-bar-fill {
+    height: 100%; border-radius: 3px;
+    transition: width .5s cubic-bezier(.4,0,.2,1);
+    width: 0%;
+  }
+  .proto-count { font-size: 10px; color: var(--muted); width: 30px; text-align: right; }
+
+  /* Top IPs */
+  .ip-list { display: flex; flex-direction: column; gap: 4px; }
+  .ip-row {
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--panel); border-radius: 3px; padding: 5px 8px;
+    border-left: 2px solid var(--glow);
+    font-size: 11px;
+  }
+  .ip-row .ip-addr { color: var(--glow); }
+  .ip-row .ip-cnt { color: var(--muted); }
+
+  /* ── MAIN PANEL ── */
+  main {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .filter-btn {
+    padding: 4px 12px; border-radius: 2px;
+    border: 1px solid var(--border);
+    background: transparent; color: var(--muted);
+    font-family: 'Share Tech Mono'; font-size: 11px; letter-spacing: 1px;
+    cursor: pointer; transition: all .15s;
+  }
+  .filter-btn:hover, .filter-btn.active {
+    color: var(--text); border-color: var(--glow);
+  }
+  .filter-btn.active { background: rgba(0,212,255,.07); }
+
+  .proto-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 10px; border-radius: 2px;
+    font-size: 10px; font-weight: 600; letter-spacing: 1.5px;
+    border: 1px solid; cursor: pointer; transition: all .15s; opacity: .5;
+  }
+  .proto-pill.active { opacity: 1; box-shadow: 0 0 8px currentColor; }
+
+  .search-box {
+    margin-left: auto;
+    width: 180px;
+  }
+  .search-box input { padding: 5px 10px; }
+
+  /* Packet Table */
+  .table-wrap {
+    overflow-y: auto; overflow-x: auto;
+    font-size: 12px;
+  }
+  .table-wrap::-webkit-scrollbar { width: 6px; height: 6px; }
+  .table-wrap::-webkit-scrollbar-track { background: var(--bg); }
+  .table-wrap::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  table { width: 100%; border-collapse: collapse; min-width: 780px; }
+  thead { position: sticky; top: 0; z-index: 10; }
+  thead tr {
+    background: var(--surface);
+    border-bottom: 2px solid var(--border);
+  }
+  th {
+    padding: 8px 12px; text-align: left;
+    font-family: 'Orbitron'; font-size: 9px; letter-spacing: 2px; color: var(--muted);
+    text-transform: uppercase; font-weight: 400; white-space: nowrap;
+    cursor: pointer; user-select: none;
+  }
+  th:hover { color: var(--glow); }
+
+  tbody tr {
+    border-bottom: 1px solid rgba(15,58,90,.4);
+    transition: background .1s;
+    cursor: pointer;
+    animation: rowIn .2s ease;
+  }
+  @keyframes rowIn {
+    from { opacity: 0; transform: translateX(-6px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+  tbody tr:hover { background: rgba(0,212,255,.06); }
+  tbody tr.selected { background: rgba(0,212,255,.12) !important; }
+
+  td {
+    padding: 7px 12px; white-space: nowrap;
+    vertical-align: middle;
+  }
+  td.payload { max-width: 220px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+
+  /* Protocol badges */
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 2px;
+    font-size: 10px; font-weight: 600; letter-spacing: 1.5px;
+    border: 1px solid; font-family: 'Orbitron';
+  }
+  .badge-tcp  { color: var(--tcp);  border-color: var(--tcp);  background: rgba(0,212,255,.08); }
+  .badge-udp  { color: var(--udp);  border-color: var(--udp);  background: rgba(0,255,136,.08); }
+  .badge-icmp { color: var(--icmp); border-color: var(--icmp); background: rgba(255,185,56,.08); }
+  .badge-arp  { color: var(--arp);  border-color: var(--arp);  background: rgba(204,68,255,.08); }
+  .badge-dns  { color: var(--dns);  border-color: var(--dns);  background: rgba(255,140,66,.08); }
+  .badge-http { color: var(--http); border-color: var(--http); background: rgba(56,255,216,.08); }
+  .badge-other{ color: var(--other);border-color: var(--other);background: rgba(74,122,153,.08); }
+
+  /* Status bar */
+  .statusbar {
+    padding: 6px 16px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 20px;
+    font-size: 11px; color: var(--muted);
+  }
+  .statusbar span.hi { color: var(--glow); }
+
+  /* ── DETAIL PANEL ── */
+  #detail-panel {
+    display: none;
+    position: fixed; right: 0; top: 56px; bottom: 0;
+    width: 380px;
+    background: #060f1a;
+    border-left: 1px solid var(--border);
+    z-index: 100;
+    overflow-y: auto;
+    box-shadow: -8px 0 32px rgba(0,0,0,.6);
+    animation: slideIn .2s ease;
+  }
+  @keyframes slideIn { from { transform: translateX(30px); opacity:0; } to { transform:translateX(0); opacity:1; } }
+  #detail-panel.open { display: block; }
+
+  .detail-header {
+    padding: 14px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .detail-header h3 {
+    font-family: 'Orbitron'; font-size: 12px; letter-spacing: 2px; color: var(--glow);
+  }
+  .close-btn {
+    background: none; border: none; color: var(--muted);
+    font-size: 18px; cursor: pointer; line-height: 1;
+  }
+  .close-btn:hover { color: var(--danger); }
+
+  .detail-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+  .detail-section { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+  .detail-section-title {
+    padding: 6px 12px;
+    background: var(--surface);
+    font-family: 'Orbitron'; font-size: 9px; letter-spacing: 2px; color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .detail-table { width: 100%; }
+  .detail-table td { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid rgba(15,58,90,.3); }
+  .detail-table td:first-child { color: var(--muted); width: 100px; }
+  .detail-table td:last-child { color: var(--text); word-break: break-all; }
+
+  .payload-box {
+    padding: 10px 12px;
+    font-family: 'Share Tech Mono'; font-size: 11px;
+    color: var(--glow2); word-break: break-all; line-height: 1.7;
+    max-height: 150px; overflow-y: auto;
+  }
+
+  /* Alert toast */
+  #toast {
+    position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+    background: var(--panel); border: 1px solid var(--border);
+    color: var(--text); padding: 10px 24px; border-radius: 4px;
+    font-size: 12px; z-index: 9999;
+    opacity: 0; pointer-events: none;
+    transition: opacity .3s;
+    box-shadow: 0 4px 20px rgba(0,0,0,.5);
+  }
+  #toast.show { opacity: 1; }
+
+  /* No-data placeholder */
+  .empty-state {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    height: 100%;
+    color: var(--muted); gap: 12px; user-select: none;
+  }
+  .empty-state .big { font-size: 48px; opacity: .25; }
+  .empty-state p { font-family: 'Exo 2'; font-size: 14px; letter-spacing: 2px; }
+
+  /* Scrollbar in detail */
+  #detail-panel::-webkit-scrollbar { width: 4px; }
+  #detail-panel::-webkit-scrollbar-thumb { background: var(--border); }
+
+  /* Connection error banner */
+  #conn-banner {
+    display: none;
+    background: rgba(255,56,96,.1);
+    border: 1px solid var(--danger);
+    color: var(--danger); padding: 8px 16px;
+    font-size: 12px; text-align: center;
+  }
+  #conn-banner.show { display: block; }
+</style>
+</head>
+<body>
+
+<div id="app">
+
+  <!-- ── HEADER ── -->
+  <header>
+    <div class="logo">
+      <span class="logo-icon">⬡</span>
+      NETSNIFFER
+      <span style="font-size:11px;font-weight:400;color:var(--muted);letter-spacing:1px;">v2.0</span>
+    </div>
+    <div class="header-status">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text" style="font-family:'Exo 2'">IDLE</span>
+      <span>|</span>
+      <span>ENGINE: <span id="engine-label" style="color:var(--glow)">—</span></span>
+      <span>|</span>
+      <div class="header-time" id="clock">00:00:00</div>
+    </div>
+  </header>
+
+  <!-- ── SIDEBAR ── -->
+  <aside>
+
+    <!-- Controls -->
+    <div>
+      <div class="section-label">⌘ Controls</div>
+      <div class="ctrl-group">
+        <div>
+          <label>INTERFACE (optional)</label>
+          <input id="iface-input" placeholder="eth0 / wlan0 / auto"/>
+        </div>
+        <div>
+          <label>BPF FILTER</label>
+          <input id="filter-input" placeholder="tcp port 80 / icmp / udp"/>
+        </div>
+        <button class="btn btn-start" id="btn-start" onclick="startSniff()">▶ Start Capture</button>
+        <button class="btn btn-stop"  id="btn-stop"  onclick="stopSniff()"  disabled>■ Stop Capture</button>
+        <button class="btn btn-clear" id="btn-clear" onclick="clearAll()">✕ Clear Data</button>
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div>
+      <div class="section-label">◈ Statistics</div>
+      <div class="stat-grid">
+        <div class="stat-card">
+          <span class="stat-val" id="s-total">0</span>
+          <span class="stat-lbl">Packets</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-val" id="s-pps" style="color:var(--glow2)">0</span>
+          <span class="stat-lbl">Pkts/sec</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-val" id="s-bytes" style="color:var(--warn)">0</span>
+          <span class="stat-lbl">KB Total</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-val" id="s-elapsed" style="color:var(--arp)">0s</span>
+          <span class="stat-lbl">Duration</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Protocol Breakdown -->
+    <div>
+      <div class="section-label">◉ Protocols</div>
+      <div class="proto-bars" id="proto-bars">
+        <!-- filled by JS -->
+      </div>
+    </div>
+
+    <!-- Top IPs -->
+    <div>
+      <div class="section-label">⊕ Top Sources</div>
+      <div class="ip-list" id="top-ips">
+        <div style="color:var(--muted);font-size:11px;text-align:center;padding:8px">No data yet</div>
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- ── MAIN ── -->
+  <main>
+
+    <div id="conn-banner">⚠ Cannot connect to backend. Make sure sniffer_backend.py is running on port 5000.</div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+      <button class="filter-btn active" onclick="setProtoFilter('ALL', this)">ALL</button>
+      <span class="proto-pill active" data-proto="TCP"  style="color:var(--tcp); border-color:var(--tcp)"  onclick="toggleProto('TCP',this)">TCP</span>
+      <span class="proto-pill active" data-proto="UDP"  style="color:var(--udp); border-color:var(--udp)"  onclick="toggleProto('UDP',this)">UDP</span>
+      <span class="proto-pill active" data-proto="ICMP" style="color:var(--icmp);border-color:var(--icmp)" onclick="toggleProto('ICMP',this)">ICMP</span>
+      <span class="proto-pill active" data-proto="DNS"  style="color:var(--dns); border-color:var(--dns)"  onclick="toggleProto('DNS',this)">DNS</span>
+      <span class="proto-pill active" data-proto="ARP"  style="color:var(--arp); border-color:var(--arp)"  onclick="toggleProto('ARP',this)">ARP</span>
+      <span class="proto-pill active" data-proto="HTTP" style="color:var(--http);border-color:var(--http)" onclick="toggleProto('HTTP',this)">HTTP</span>
+      <div class="search-box">
+        <input id="search-input" placeholder="Search IP / port / info…" oninput="renderTable()"/>
+      </div>
+    </div>
+
+    <!-- Table -->
+    <div class="table-wrap" id="table-wrap">
+      <div class="empty-state" id="empty-state">
+        <div class="big">⬡</div>
+        <p>AWAITING CAPTURE</p>
+        <p style="font-size:11px">Press Start to begin sniffing packets</p>
+      </div>
+      <table id="pkt-table" style="display:none">
+        <thead>
+          <tr>
+            <th onclick="sortBy('id')">#</th>
+            <th onclick="sortBy('timestamp')">TIME</th>
+            <th onclick="sortBy('protocol')">PROTO</th>
+            <th onclick="sortBy('src_ip')">SRC IP</th>
+            <th>SRC PORT</th>
+            <th onclick="sortBy('dst_ip')">DST IP</th>
+            <th>DST PORT</th>
+            <th>FLAGS</th>
+            <th onclick="sortBy('length')">LEN</th>
+            <th>INFO</th>
+          </tr>
+        </thead>
+        <tbody id="pkt-body"></tbody>
+      </table>
+    </div>
+
+    <!-- Status Bar -->
+    <div class="statusbar">
+      <span>DISPLAYED: <span class="hi" id="sb-shown">0</span></span>
+      <span>|</span>
+      <span>CAPTURED: <span class="hi" id="sb-total">0</span></span>
+      <span>|</span>
+      <span>FILTER: <span class="hi" id="sb-filter">NONE</span></span>
+      <span>|</span>
+      <span id="sb-msg" style="color:var(--glow2)">Ready</span>
+    </div>
+  </main>
+
+</div>
+
+<!-- ── DETAIL PANEL ── -->
+<div id="detail-panel">
+  <div class="detail-header">
+    <h3>PACKET DETAIL</h3>
+    <button class="close-btn" onclick="closeDetail()">✕</button>
+  </div>
+  <div class="detail-body" id="detail-body"></div>
+</div>
+
+<!-- Toast -->
+<div id="toast"></div>
+
+<script>
+// ── State ──
+let packets = [];
+let selectedId = null;
+let autoScroll = true;
+let protoFilters = new Set(['TCP','UDP','ICMP','DNS','ARP','HTTP','OTHER']);
+let searchQuery = '';
+let sortKey = 'id';
+let sortAsc = true;
+let socket = null;
+
+const PROTO_COLORS = {
+  TCP:'--tcp', UDP:'--udp', ICMP:'--icmp', ARP:'--arp', DNS:'--dns', HTTP:'--http', OTHER:'--other'
+};
+
+// ── Clock ──
+function updateClock() {
+  const now = new Date();
+  document.getElementById('clock').textContent =
+    String(now.getHours()).padStart(2,'0') + ':' +
+    String(now.getMinutes()).padStart(2,'0') + ':' +
+    String(now.getSeconds()).padStart(2,'0');
+}
+setInterval(updateClock, 1000); updateClock();
+
+// ── Socket.IO ──
+function connectSocket() {
+  socket = io('http://localhost:5000', { transports: ['websocket', 'polling'] });
+
+  socket.on('connect', () => {
+    document.getElementById('conn-banner').classList.remove('show');
+    setMsg('Connected to backend', 'glow2');
+  });
+  socket.on('disconnect', () => {
+    document.getElementById('conn-banner').classList.add('show');
+    setStatus(false);
+    setMsg('Disconnected from backend', 'danger');
+  });
+  socket.on('connect_error', () => {
+    document.getElementById('conn-banner').classList.add('show');
+  });
+
+  socket.on('packet', (pkt) => {
+    packets.push(pkt);
+    if (packets.length > 1000) packets.shift();
+    appendRow(pkt);
+    document.getElementById('sb-total').textContent = packets.length;
+  });
+
+  socket.on('stats', (s) => updateStats(s));
+
+  socket.on('started', (d) => {
+    setStatus(true);
+    document.getElementById('engine-label').textContent = d.engine.toUpperCase();
+    setMsg('Capturing...', 'glow2');
+    showToast('Capture started — ' + d.engine);
+  });
+
+  socket.on('stopped', (d) => {
+    setStatus(false);
+    updateStats(d.stats);
+    setMsg('Capture stopped', 'warn');
+    showToast('Capture stopped. ' + d.stats.total + ' packets captured.');
+  });
+
+  socket.on('cleared', () => {
+    packets = [];
+    renderTable();
+    resetStats();
+    setMsg('Cleared', 'muted');
+    showToast('Data cleared');
+  });
+
+  socket.on('error', (d) => {
+    showToast('⚠ ' + d.message, true);
+    setMsg(d.message, 'danger');
+    setStatus(false);
+  });
+}
+
+// ── Controls ──
+function startSniff() {
+  if (!socket || !socket.connected) { showToast('Not connected to backend', true); return; }
+  const iface = document.getElementById('iface-input').value.trim() || null;
+  const filter = document.getElementById('filter-input').value.trim();
+  socket.emit('start_sniff', { iface, filter });
+  document.getElementById('btn-start').disabled = true;
+  document.getElementById('btn-stop').disabled = false;
+}
+
+function stopSniff() {
+  if (!socket) return;
+  socket.emit('stop_sniff');
+  document.getElementById('btn-start').disabled = false;
+  document.getElementById('btn-stop').disabled = true;
+}
+
+function clearAll() {
+  if (!socket) { packets=[]; renderTable(); resetStats(); return; }
+  socket.emit('clear');
+}
+
+// ── Status helpers ──
+function setStatus(active) {
+  const dot = document.getElementById('status-dot');
+  const txt = document.getElementById('status-text');
+  dot.className = 'status-dot' + (active ? ' active' : '');
+  txt.textContent = active ? 'CAPTURING' : 'IDLE';
+  txt.style.color = active ? 'var(--glow2)' : '';
+}
+
+function setMsg(msg, color='text') {
+  const el = document.getElementById('sb-msg');
+  el.textContent = msg;
+  el.style.color = `var(--${color})`;
+}
+
+// ── Toast ──
+function showToast(msg, err=false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.borderColor = err ? 'var(--danger)' : 'var(--glow)';
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 3000);
+}
+
+// ── Stats ──
+function updateStats(s) {
+  document.getElementById('s-total').textContent   = s.total;
+  document.getElementById('s-pps').textContent     = s.pps;
+  document.getElementById('s-bytes').textContent   = s.bytes_kb;
+  document.getElementById('s-elapsed').textContent = s.elapsed + 's';
+  document.getElementById('sb-total').textContent  = s.total;
+
+  // Protocol bars
+  const total = s.total || 1;
+  const protos = [
+    { name: 'TCP',  count: s.tcp,  color: 'var(--tcp)'  },
+    { name: 'UDP',  count: s.udp,  color: 'var(--udp)'  },
+    { name: 'DNS',  count: s.dns,  color: 'var(--dns)'  },
+    { name: 'HTTP', count: s.http, color: 'var(--http)'  },
+    { name: 'ICMP', count: s.icmp, color: 'var(--icmp)'  },
+    { name: 'ARP',  count: s.arp,  color: 'var(--arp)'  },
+  ];
+  const barHtml = protos.map(p => `
+    <div class="proto-row">
+      <span class="proto-name" style="color:${p.color}">${p.name}</span>
+      <div class="proto-bar-wrap">
+        <div class="proto-bar-fill" style="width:${Math.min(100,(p.count/total)*100).toFixed(1)}%;background:${p.color}"></div>
+      </div>
+      <span class="proto-count">${p.count}</span>
+    </div>`).join('');
+  document.getElementById('proto-bars').innerHTML = barHtml;
+
+  // Top IPs
+  if (s.top_ips && s.top_ips.length) {
+    document.getElementById('top-ips').innerHTML = s.top_ips.map(({ip,count}) =>
+      `<div class="ip-row"><span class="ip-addr">${ip}</span><span class="ip-cnt">${count}</span></div>`
+    ).join('');
+  }
+}
+
+function resetStats() {
+  ['s-total','s-pps','s-bytes','s-elapsed'].forEach(id => {
+    document.getElementById(id).textContent = id === 's-elapsed' ? '0s' : '0';
+  });
+  document.getElementById('proto-bars').innerHTML = '';
+  document.getElementById('top-ips').innerHTML = '<div style="color:var(--muted);font-size:11px;text-align:center;padding:8px">No data yet</div>';
+  document.getElementById('sb-total').textContent = '0';
+  document.getElementById('sb-shown').textContent = '0';
+}
+
+// ── Table ──
+function badgeHtml(proto) {
+  const cls = (proto||'OTHER').toLowerCase();
+  return `<span class="badge badge-${cls}">${proto||'OTHER'}</span>`;
+}
+
+function appendRow(pkt) {
+  const table = document.getElementById('pkt-table');
+  const empty = document.getElementById('empty-state');
+  if (table.style.display === 'none') {
+    table.style.display = '';
+    empty.style.display = 'none';
+  }
+
+  // check filter
+  if (!passesFilter(pkt)) return;
+
+  const tbody = document.getElementById('pkt-body');
+  const tr = document.createElement('tr');
+  tr.dataset.id = pkt.id;
+  tr.innerHTML = `
+    <td style="color:var(--muted)">${pkt.id}</td>
+    <td style="color:var(--glow);letter-spacing:.5px">${pkt.timestamp}</td>
+    <td>${badgeHtml(pkt.protocol)}</td>
+    <td>${pkt.src_ip}</td>
+    <td style="color:var(--muted)">${pkt.src_port}</td>
+    <td>${pkt.dst_ip}</td>
+    <td style="color:var(--muted)">${pkt.dst_port}</td>
+    <td style="color:var(--warn);font-size:10px">${pkt.flags||''}</td>
+    <td style="color:var(--muted)">${pkt.length}</td>
+    <td class="payload">${pkt.info||pkt.payload||''}</td>
+  `;
+  tr.onclick = () => showDetail(pkt);
+  tbody.appendChild(tr);
+
+  // Trim DOM rows
+  while (tbody.rows.length > 300) tbody.deleteRow(0);
+
+  // Scroll
+  const wrap = document.getElementById('table-wrap');
+  if (autoScroll) wrap.scrollTop = wrap.scrollHeight;
+
+  const shown = tbody.rows.length;
+  document.getElementById('sb-shown').textContent = shown;
+}
+
+function passesFilter(pkt) {
+  const proto = (pkt.protocol||'OTHER').toUpperCase();
+  const inSet = protoFilters.has(proto) || protoFilters.has('ALL');
+  if (!inSet) return false;
+  if (searchQuery) {
+    const q = searchQuery.toLowerCase();
+    return (pkt.src_ip||'').includes(q) ||
+           (pkt.dst_ip||'').includes(q) ||
+           String(pkt.src_port).includes(q) ||
+           String(pkt.dst_port).includes(q) ||
+           (pkt.info||'').toLowerCase().includes(q) ||
+           (pkt.protocol||'').toLowerCase().includes(q);
+  }
+  return true;
+}
+
+function renderTable() {
+  const tbody = document.getElementById('pkt-body');
+  tbody.innerHTML = '';
+  searchQuery = document.getElementById('search-input').value.trim();
+  document.getElementById('sb-filter').textContent = searchQuery || ([...protoFilters].join(',') || 'NONE');
+
+  const filtered = packets.filter(passesFilter);
+  // Sort
+  filtered.sort((a,b) => {
+    let va = a[sortKey], vb = b[sortKey];
+    if (typeof va === 'string') va = va.toLowerCase();
+    if (typeof vb === 'string') vb = vb.toLowerCase();
+    return sortAsc ? (va > vb ? 1 : -1) : (va < vb ? 1 : -1);
+  });
+
+  const table = document.getElementById('pkt-table');
+  const empty = document.getElementById('empty-state');
+  if (filtered.length === 0) {
+    if (packets.length === 0) {
+      table.style.display = 'none';
+      empty.style.display = 'flex';
+    }
+  } else {
+    table.style.display = '';
+    empty.style.display = 'none';
+    filtered.slice(-300).forEach(appendRowDirect);
+  }
+  document.getElementById('sb-shown').textContent = Math.min(filtered.length, 300);
+}
+
+function appendRowDirect(pkt) {
+  const tbody = document.getElementById('pkt-body');
+  const tr = document.createElement('tr');
+  tr.dataset.id = pkt.id;
+  if (pkt.id === selectedId) tr.classList.add('selected');
+  tr.innerHTML = `
+    <td style="color:var(--muted)">${pkt.id}</td>
+    <td style="color:var(--glow);letter-spacing:.5px">${pkt.timestamp}</td>
+    <td>${badgeHtml(pkt.protocol)}</td>
+    <td>${pkt.src_ip}</td>
+    <td style="color:var(--muted)">${pkt.src_port}</td>
+    <td>${pkt.dst_ip}</td>
+    <td style="color:var(--muted)">${pkt.dst_port}</td>
+    <td style="color:var(--warn);font-size:10px">${pkt.flags||''}</td>
+    <td style="color:var(--muted)">${pkt.length}</td>
+    <td class="payload">${pkt.info||pkt.payload||''}</td>
+  `;
+  tr.onclick = () => showDetail(pkt);
+  tbody.appendChild(tr);
+}
+
+function sortBy(key) {
+  if (sortKey === key) sortAsc = !sortAsc;
+  else { sortKey = key; sortAsc = true; }
+  renderTable();
+}
+
+// ── Filters ──
+function setProtoFilter(proto, btn) {
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  if (proto === 'ALL') {
+    protoFilters = new Set(['TCP','UDP','ICMP','DNS','ARP','HTTP','OTHER','ALL']);
+    document.querySelectorAll('.proto-pill').forEach(p => p.classList.add('active'));
+  }
+  renderTable();
+}
+
+function toggleProto(proto, el) {
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  if (protoFilters.has(proto)) {
+    protoFilters.delete(proto);
+    el.classList.remove('active');
+  } else {
+    protoFilters.add(proto);
+    el.classList.add('active');
+  }
+  renderTable();
+}
+
+// ── Detail Panel ──
+function showDetail(pkt) {
+  selectedId = pkt.id;
+  document.querySelectorAll('tbody tr').forEach(tr => {
+    tr.classList.toggle('selected', parseInt(tr.dataset.id) === pkt.id);
+  });
+
+  const body = document.getElementById('detail-body');
+  body.innerHTML = `
+    <div class="detail-section">
+      <div class="detail-section-title">■ PACKET SUMMARY</div>
+      <table class="detail-table">
+        <tr><td>Packet #</td><td>${pkt.id}</td></tr>
+        <tr><td>Timestamp</td><td>${pkt.timestamp}</td></tr>
+        <tr><td>Protocol</td><td>${badgeHtml(pkt.protocol)}</td></tr>
+        <tr><td>Length</td><td>${pkt.length} bytes</td></tr>
+      </table>
+    </div>
+    <div class="detail-section">
+      <div class="detail-section-title">◈ NETWORK LAYER</div>
+      <table class="detail-table">
+        <tr><td>Src IP</td><td style="color:var(--glow)">${pkt.src_ip}</td></tr>
+        <tr><td>Dst IP</td><td style="color:var(--glow)">${pkt.dst_ip}</td></tr>
+        <tr><td>TTL</td><td>${pkt.ttl}</td></tr>
+      </table>
+    </div>
+    <div class="detail-section">
+      <div class="detail-section-title">⊕ TRANSPORT LAYER</div>
+      <table class="detail-table">
+        <tr><td>Src Port</td><td>${pkt.src_port}</td></tr>
+        <tr><td>Dst Port</td><td>${pkt.dst_port}</td></tr>
+        <tr><td>Flags</td><td style="color:var(--warn)">${pkt.flags||'—'}</td></tr>
+      </table>
+    </div>
+    ${pkt.info ? `
+    <div class="detail-section">
+      <div class="detail-section-title">⌘ INFO</div>
+      <div class="payload-box" style="color:var(--glow)">${pkt.info}</div>
+    </div>` : ''}
+    ${pkt.payload ? `
+    <div class="detail-section">
+      <div class="detail-section-title">▦ PAYLOAD (ASCII)</div>
+      <div class="payload-box">${pkt.payload}</div>
+    </div>` : ''}
+  `;
+  document.getElementById('detail-panel').classList.add('open');
+}
+
+function closeDetail() {
+  document.getElementById('detail-panel').classList.remove('open');
+  selectedId = null;
+  document.querySelectorAll('tbody tr').forEach(tr => tr.classList.remove('selected'));
+}
+
+// ── Auto-scroll toggle on manual scroll ──
+document.getElementById('table-wrap').addEventListener('scroll', function() {
+  const el = this;
+  autoScroll = (el.scrollTop + el.clientHeight >= el.scrollHeight - 40);
+});
+
+// ── Init ──
+connectSocket();
+</script>
+
+</body>
+</html>
